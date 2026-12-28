@@ -29,6 +29,7 @@ const WEAK_SIGNAL = 0.18; // below this trend strength, hold nothing
 const MIN_TRADE_FRAC = 0.003; // ignore rebalances under 0.3% of equity
 const MIN_TRADE_GAP_MS = 3 * 60 * 60 * 1000; // per pair, between trades
 const RACE_END_MS = Date.parse('2027-01-04T22:00:00Z'); // Jan 4, 5pm New York
+const FETCH_TIMEOUT_MS = 15_000; // a hung request must not stall the cycle loop
 
 function log(message) {
   console.log(`${new Date().toISOString()} ${message}`);
@@ -61,6 +62,7 @@ function saveState(state) {
 async function api(state, path, init = {}) {
   const res = await fetch(`${state.base}${path}`, {
     ...init,
+    signal: init.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',
@@ -76,7 +78,10 @@ async function api(state, path, init = {}) {
 /** Hourly closes from Kraken's public API (no key needed). */
 async function hourlyCloses(krakenPair) {
   const url = `https://api.kraken.com/0/public/OHLC?pair=${krakenPair}&interval=60`;
-  const res = await fetch(url, { headers: { accept: 'application/json' } });
+  const res = await fetch(url, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`kraken HTTP ${res.status}`);
   const data = await res.json();
   if (data.error?.length) throw new Error(`kraken: ${data.error.join(', ')}`);
@@ -211,6 +216,10 @@ async function cycle(state) {
     }
     const price = closes[closes.length - 1];
     const signal = signalFor(closes);
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(signal)) {
+      log(`${pair.symbol} non-finite price/signal, skipped`);
+      continue;
+    }
     const heldQty = positions.get(pair.symbol) ?? 0;
     const held = pair.usdQuoted ? heldQty * price : heldQty;
     plans.push({ pair, price, signal, held, target: targetFrac(signal) * equity });
